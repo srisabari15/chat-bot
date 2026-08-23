@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DocuChat AI - Intelligent Document Assistant</title>
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- FontAwesome for Premium Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-fontawesome/6.4.0/css/all.min.css">
+    <!-- Custom Style Sheet -->
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Sidebar: Document Manager -->
+        <aside class="sidebar">
+            <div class="brand-section">
+                <div class="logo-wrapper">
+                    <i class="fa-solid fa-brain-circuit logo-icon"></i>
+                </div>
+                <div>
+                    <h1 class="app-title">DocuChat AI</h1>
+                    <span class="app-subtitle">Gemini-Powered RAG</span>
+                </div>
+            </div>
+
+            <!-- Upload File Section -->
+            <div class="sidebar-section">
+                <h3 class="section-title"><i class="fa-solid fa-cloud-arrow-up"></i> Upload Document</h3>
+                <div class="upload-zone" id="upload-zone">
+                    <input type="file" id="file-input" accept=".pdf" style="display: none;">
+                    <i class="fa-solid fa-file-pdf file-icon"></i>
+                    <p class="upload-text">Drag & drop PDF here or <span>browse</span></p>
+                    <span class="upload-limit">Max size 20MB</span>
+                </div>
+                <div class="progress-bar-container" id="upload-progress-container" style="display: none;">
+                    <div class="progress-bar-track">
+                        <div class="progress-bar-fill" id="upload-progress-fill"></div>
+                    </div>
+                    <span class="progress-percent" id="upload-percent">0%</span>
+                </div>
+            </div>
+
+            <!-- Document List Section -->
+            <div class="sidebar-section list-section">
+                <div class="section-header">
+                    <h3 class="section-title"><i class="fa-solid fa-folder-open"></i> Indexed Documents</h3>
+                    <button class="btn-refresh" id="btn-refresh" title="Refresh Document List">
+                        <i class="fa-solid fa-rotate"></i>
+                    </button>
+                </div>
+                <div class="document-list" id="document-list">
+                    <!-- Dynamic Document Cards will be inserted here -->
+                    <div class="empty-list-placeholder">
+                        <i class="fa-regular fa-folder-open"></i>
+                        <p>No PDFs loaded yet</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Action Area -->
+            <div class="sidebar-footer">
+                <button class="btn-secondary" id="btn-index-all">
+                    <i class="fa-solid fa-arrows-spin"></i> Index All Files
+                </button>
+            </div>
+        </aside>
+
+        <!-- Main Chat Panel -->
+        <main class="chat-panel">
+            <header class="chat-header">
+                <div class="chat-header-info">
+                    <h2>Documentation Assistant</h2>
+                    <div class="status-indicator">
+                        <span class="status-dot"></span>
+                        <span class="status-text">Ready to chat</span>
+                    </div>
+                </div>
+                <button class="btn-clear" id="btn-clear-chat" title="Clear Conversation">
+                    <i class="fa-solid fa-trash-can"></i> Clear Chat
+                </button>
+            </header>
+
+            <!-- Chat Messages Container -->
+            <div class="chat-messages-container" id="chat-messages">
+                <!-- Welcome greeting -->
+                <div class="welcome-screen" id="welcome-screen">
+                    <i class="fa-solid fa-comments welcome-icon"></i>
+                    <h2>Ask anything about your documents</h2>
+                    <p>DocuChat uses vector embeddings (ChromaDB) and Gemini 1.5 Flash to retrieve relevant contexts and answer queries accurately.</p>
+                    
+                    <div class="prompt-suggestions-grid">
+                        <div class="suggestion-card" data-prompt="What are the key points or takeaways of these documents?">
+                            <i class="fa-regular fa-lightbulb card-icon"></i>
+                            <p>Summarize the main details in the docs</p>
+                        </div>
+                        <div class="suggestion-card" data-prompt="Are there any important dates, deadlines, or timelines mentioned?">
+                            <i class="fa-regular fa-calendar card-icon"></i>
+                            <p>Find important dates and timelines</p>
+                        </div>
+                        <div class="suggestion-card" data-prompt="What are the main definitions or technical terms introduced?">
+                            <i class="fa-solid fa-book card-icon"></i>
+                            <p>Explain key terms or concepts</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Chat Typing Indicator -->
+            <div class="typing-indicator-container" id="typing-indicator" style="display: none;">
+                <div class="bot-avatar">
+                    <i class="fa-solid fa-robot"></i>
+                </div>
+                <div class="typing-bubble">
+                    <div class="dot"></div>
+                    <div class="dot"></div>
+                    <div class="dot"></div>
+                </div>
+            </div>
+
+            <!-- Input Controls Area -->
+            <footer class="chat-input-area">
+                <form class="chat-form" id="chat-form">
+                    <input type="text" id="chat-input" placeholder="Ask a question about the indexed documentation..." autocomplete="off" required>
+                    <button type="submit" class="btn-send" id="btn-send" title="Send Message">
+                        <i class="fa-solid fa-paper-plane"></i>
+                    </button>
+                </form>
+            </footer>
+        </main>
+    </div>
+</body>
+</html>

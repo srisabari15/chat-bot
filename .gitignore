@@ -1,0 +1,25 @@
+# Python virtual environment
+venv/
+.venv/
+env/
+ENV/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Environment variables (contains GEMINI_API_KEY!)
+.env
+
+# Vector databases & local storage
+chroma_db/
+chroma_db_test/
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# OS/System files
+.DS_Store
+Thumbs.db
