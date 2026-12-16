@@ -1,22 +1,27 @@
 import os
 import shutil
-from typing import List, Dict, Any
+import threading
+from contextlib import asynccontextmanager
+from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from dotenv import load_dotenv
 
 # Load environment variables
-load_dotenv()
+load_dotenv(override=True)
 
 # Verify GEMINI_API_KEY is available
 if not os.getenv("GEMINI_API_KEY"):
     raise ValueError("GEMINI_API_KEY is not set in the environment variables.")
 
-# Create directories if they don't exist
-DATA_DIR = "./data"
-CHROMA_DIR = "./chroma_db"
+# Resolve directories (supports mounted persistent disks via env vars in production)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.getenv("DATA_DIR", os.path.join(BASE_DIR, "data"))
+CHROMA_DIR = os.getenv("CHROMA_DIR", os.path.join(BASE_DIR, "chroma_db"))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
 os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(CHROMA_DIR, exist_ok=True)
 
@@ -125,8 +130,27 @@ def index_file(filepath: str) -> bool:
         print(f"Error indexing {filename}: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to index {filename}: {str(e)}")
 
+def index_existing_pdfs():
+    """Indexes any unindexed PDFs in DATA_DIR."""
+    if not os.path.exists(DATA_DIR):
+        return
+    for fname in sorted(os.listdir(DATA_DIR)):
+        if fname.lower().endswith(".pdf"):
+            try:
+                index_file(os.path.join(DATA_DIR, fname))
+            except Exception as ex:
+                print(f"Could not load initial document {fname}: {ex}")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if os.getenv("AUTO_INDEX_ON_STARTUP", "false").lower() == "true":
+        threading.Thread(target=index_existing_pdfs, daemon=True).start()
+    yield
+
+
 # ----------------- FastAPI App -----------------
-app = FastAPI(title="Document Chatbot API", version="1.0.0")
+app = FastAPI(title="Document Chatbot API", version="1.0.0", lifespan=lifespan)
 
 # CORS Middleware
 app.add_middleware(
@@ -137,13 +161,103 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.get("/health")
+async def health_check():
+    """Health check endpoint for cloud hosting platforms."""
+    return {"status": "ok"}
+
+LANGUAGE_MAP = {
+    "EN": "English",
+    "ES": "Spanish",
+    "FR": "French",
+    "DE": "German",
+    "HI": "Hindi",
+    "TA": "Tamil",
+    "JA": "Japanese",
+}
+
+ALLOWED_MODELS = {
+    "gemini-3.5-flash",
+    "gemini-3.5-pro",
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+}
+
+QA_BASE_PROMPT = (
+    "You are a helpful and knowledgeable documentation chatbot assistant. "
+    "Answer the user's question using only the provided context below. "
+    "If the answer is not in the context, say that you do not know or that it isn't "
+    "mentioned in the documentation. Do not try to make up an answer. "
+    "Be concise, precise, and professional. Use markdown formatting where appropriate."
+)
+
+
+def build_rag_chain_for_request(
+    model_name: str = "gemini-3.5-flash",
+    temperature: float = 0.2,
+    top_k: int = 5,
+    search_type: str = "similarity",
+    language: str = "EN",
+    document_filter: Optional[str] = None,
+):
+    """Builds a configured RAG chain for the current chat request."""
+    safe_model = model_name if model_name in ALLOWED_MODELS else "gemini-3.5-flash"
+    safe_temp = max(0.0, min(1.0, float(temperature)))
+    safe_k = max(1, min(15, int(top_k)))
+    safe_search = search_type if search_type in {"similarity", "mmr"} else "similarity"
+
+    search_kwargs: Dict[str, Any] = {"k": safe_k}
+    if safe_search == "mmr":
+        search_kwargs.update({"fetch_k": max(safe_k * 4, 15), "lambda_mult": 0.6})
+    if document_filter:
+        search_kwargs["filter"] = {"source": os.path.basename(document_filter)}
+
+    # Reuse default chain when using default settings and no filter
+    if (
+        safe_model == "gemini-3.5-flash"
+        and safe_temp == 0.2
+        and safe_k == 5
+        and safe_search == "similarity"
+        and language == "EN"
+        and not document_filter
+    ):
+        return rag_chain
+
+    active_llm = ChatGoogleGenerativeAI(model=safe_model, temperature=safe_temp)
+    active_retriever = vector_store.as_retriever(
+        search_type=safe_search,
+        search_kwargs=search_kwargs,
+    )
+    active_history_retriever = create_history_aware_retriever(
+        active_llm, active_retriever, contextualize_q_prompt
+    )
+    lang_name = LANGUAGE_MAP.get(language, "English")
+    lang_instruction = f" Respond in {lang_name}." if language != "EN" else ""
+    active_qa_prompt = ChatPromptTemplate.from_messages([
+        ("system", f"{QA_BASE_PROMPT}{lang_instruction}\n\nContext:\n{{context}}"),
+        MessagesPlaceholder("chat_history"),
+        ("human", "{input}"),
+    ])
+    active_qa_chain = create_stuff_documents_chain(active_llm, active_qa_prompt)
+    return create_retrieval_chain(active_history_retriever, active_qa_chain)
+
+
 class ChatMessage(BaseModel):
     role: str
     content: str
 
+
 class ChatRequest(BaseModel):
     message: str
     history: List[ChatMessage]
+    model: Optional[str] = "gemini-3.5-flash"
+    language: Optional[str] = "EN"
+    document_filter: Optional[str] = None
+    temperature: Optional[float] = 0.2
+    top_k: Optional[int] = 5
+    search_type: Optional[str] = "similarity"
+
 
 @app.post("/api/chat")
 async def chat_endpoint(request: ChatRequest):
@@ -155,12 +269,40 @@ async def chat_endpoint(request: ChatRequest):
                 chat_history.append(HumanMessage(content=msg.content))
             elif msg.role == "assistant":
                 chat_history.append(AIMessage(content=msg.content))
-                
+
+        active_chain = build_rag_chain_for_request(
+            model_name=request.model or "gemini-3.5-flash",
+            temperature=request.temperature if request.temperature is not None else 0.2,
+            top_k=request.top_k if request.top_k is not None else 5,
+            search_type=request.search_type or "similarity",
+            language=request.language or "EN",
+            document_filter=request.document_filter,
+        )
+
         # Invoke the RAG chain
-        response = rag_chain.invoke({
-            "input": request.message,
-            "chat_history": chat_history
-        })
+        try:
+            response = active_chain.invoke({
+                "input": request.message,
+                "chat_history": chat_history
+            })
+        except Exception as model_err:
+            # Fallback to default gemini-3.5-flash if an alternate model isn't enabled on this key
+            if request.model and request.model != "gemini-3.5-flash":
+                print(f"Model {request.model} failed ({model_err}); falling back to gemini-3.5-flash.")
+                fallback_chain = build_rag_chain_for_request(
+                    model_name="gemini-3.5-flash",
+                    temperature=request.temperature if request.temperature is not None else 0.2,
+                    top_k=request.top_k if request.top_k is not None else 5,
+                    search_type=request.search_type or "similarity",
+                    language=request.language or "EN",
+                    document_filter=request.document_filter,
+                )
+                response = fallback_chain.invoke({
+                    "input": request.message,
+                    "chat_history": chat_history
+                })
+            else:
+                raise
         
         # Extract sources from metadata
         sources = []
@@ -194,8 +336,9 @@ async def list_documents():
     if not os.path.exists(DATA_DIR):
         return docs
         
+
     for filename in os.listdir(DATA_DIR):
-        if filename.endswith(".pdf"):
+        if filename.lower().endswith(".pdf"):
             filepath = os.path.join(DATA_DIR, filename)
             
             # Check database for existing index
@@ -213,22 +356,42 @@ async def list_documents():
             })
     return docs
 
+
+@app.get("/api/documents/{filename}/file")
+async def serve_document_file(filename: str):
+    """Serves a PDF file from the data directory for the built-in viewer."""
+    safe_name = os.path.basename(filename)
+    if not safe_name.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files can be served.")
+
+    filepath = os.path.abspath(os.path.join(DATA_DIR, safe_name))
+    data_root = os.path.abspath(DATA_DIR)
+    if not filepath.startswith(data_root) or not os.path.isfile(filepath):
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    return FileResponse(
+        path=filepath,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{safe_name}"'},
+    )
+
 @app.post("/api/upload")
 async def upload_file(file: UploadFile = File(...)):
     """Uploads a PDF file to the data directory and triggers ingestion."""
-    if not file.filename.endswith(".pdf"):
+    safe_name = os.path.basename(file.filename or "")
+    if not safe_name.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
-        
-    filepath = os.path.join(DATA_DIR, file.filename)
+
+    filepath = os.path.join(DATA_DIR, safe_name)
     try:
         with open(filepath, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-            
+
         # Index the newly uploaded file
         indexed = index_file(filepath)
-        
+
         return {
-            "name": file.filename,
+            "name": safe_name,
             "status": "success",
             "indexed": indexed,
             "message": "File uploaded and indexed successfully." if indexed else "File uploaded. Already indexed."
@@ -246,7 +409,7 @@ async def index_all_documents():
     skipped_count = 0
     
     for filename in os.listdir(DATA_DIR):
-        if filename.endswith(".pdf"):
+        if filename.lower().endswith(".pdf"):
             filepath = os.path.join(DATA_DIR, filename)
             try:
                 indexed = index_file(filepath)
@@ -264,19 +427,15 @@ async def index_all_documents():
     }
 
 # Serve static frontend files
-app.mount("/", StaticFiles(directory="static", html=True), name="static")
+app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
 if __name__ == "__main__":
     import uvicorn
-    # Index any pre-existing PDFs in the data folder on startup
     print("Pre-indexing existing data files...")
-    if os.path.exists(DATA_DIR):
-        for fname in os.listdir(DATA_DIR):
-            if fname.endswith(".pdf"):
-                try:
-                    index_file(os.path.join(DATA_DIR, fname))
-                except Exception as ex:
-                    print(f"Could not load initial document {fname}: {ex}")
-                    
-    print("Starting API Server...")
-    uvicorn.run("app_fastapi:app", host="127.0.0.1", port=8000, reload=True)
+    index_existing_pdfs()
+
+    host = os.getenv("HOST", "0.0.0.0")
+    port = int(os.getenv("PORT", 8000))
+    reload_enabled = os.getenv("RELOAD", "false").lower() == "true"
+    print(f"Starting API Server on http://{host}:{port} ...")
+    uvicorn.run("app_fastapi:app", host=host, port=port, reload=reload_enabled)

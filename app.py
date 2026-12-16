@@ -6,7 +6,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 # Load environment variables
-load_dotenv()
+load_dotenv(override=True)
 
 # Verify GEMINI_API_KEY is available
 if not os.getenv("GEMINI_API_KEY"):
